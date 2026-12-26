@@ -41,7 +41,7 @@ local DEFAULTS = {
     aba_click_delay = 0,
     aba_koku_delay = 120,
 
-    aba_hud = true,
+    aba_hud = false,
     aba_menu_opacity = 92,
 
     aba_miku = false,
@@ -591,6 +591,7 @@ kokuLastKey = 0
 kokuLastKeyAt = 0
 kokuPrompts = 0
 kokuSeen = {}
+kokuRetest = {}
 kokuWasOn = false
 kokuLastPromptAt = 0
 kokuLastTapAt = 0
@@ -722,9 +723,35 @@ function kokuSideVisible(pg, nowT)
                 kokuSeen[o.key] = true
                 if KOKU_CLASSES[o.cls] and guiShown(o.obj, pg) then
                     if kokuSideImage(o.x, o.y, o.w, o.h, kokuNameHit(o.name)) then return true end
+                    -- not a side image at creation (may slide in or show a
+                    -- moment later): retest it for a short time
+                    if #kokuRetest < 24 then
+                        kokuRetest[#kokuRetest + 1] = {
+                            obj = o.obj, name = o.name, untilT = nowT + 0.5,
+                        }
+                    end
                 end
             end
         end
+        local keep = {}
+        local hit = false
+        for i = 1, #kokuRetest do
+            local r = kokuRetest[i]
+            if not hit and nowT <= r.untilT then
+                if guiShown(r.obj, pg) then
+                    local x, y, w, h = absRect(r.obj)
+                    if x and kokuSideImage(x, y, w, h, kokuNameHit(r.name)) then
+                        hit = true
+                    end
+                end
+                if not hit then keep[#keep + 1] = r end
+            end
+        end
+        if hit then
+            kokuRetest = {}
+            return true
+        end
+        kokuRetest = keep
     end
     -- 2. GUI objects on a character HRP: walk the small GUI tree
     kokuRefreshHrps(nowT)
@@ -771,6 +798,8 @@ end
 function kokuKeyPressed(idx, nowT)
     kokuLastKey = idx
     kokuLastKeyAt = nowT
+    -- scan the screen at once on this key press (no 0.12 s wait)
+    guiWatchAt = 0
     -- a click that is already scheduled for the crescent on screen must
     -- not be cancelled by the next key press, and the 0.30 s prompt space
     -- (kokuLastPromptAt) is kept: spamming keys 1 and 2 still clicks
@@ -794,6 +823,7 @@ function updateKokushibo()
     if enabled and not kokuWasOn then
         guiWatchReset()
         kokuSeen = {}
+        kokuRetest = {}
     end
     kokuWasOn = enabled
     if not enabled then
@@ -813,9 +843,15 @@ function updateKokushibo()
         kokuVkTap()
     end
 
+    -- keep the screen list fresh all the time while Koku is ON. A single
+    -- move press opens the crescent at once; an old screen list would take
+    -- it as a normal screen and never test it (spam worked only because
+    -- later prompts were new objects)
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if pg ~= nil then guiWatchProbe(pg, nowT) end
+
     if kokuLastKey <= 0 or nowT - kokuLastKeyAt > 5.0 then return end
 
-    local pg = LocalPlayer:FindFirstChild("PlayerGui")
     if kokuSideVisible(pg, nowT) then
         if nowT > kokuSeenUntil and nowT - kokuLastPromptAt > 0.30 then
             -- crescent just appeared: click M2 once, Click Delay ms later,
@@ -1591,6 +1627,7 @@ local function resetTimingState()
     nanamiClearCut()
     nanamiBars = 0
     kokuSeen = {}
+    kokuRetest = {}
     kokuLastKey = 0
     kokuLastKeyAt = 0
     kokuPrompts = 0
@@ -1682,7 +1719,8 @@ buildHud()
 
 -- every HUD drawing in one list (visibility + unload)
 local HUD_OBS = { hudPanel, hudEdge, hudTitle, hudZoomText, hudNanamiText, hudKokuText, hudMikuText, hudStatsText }
-local hudShown = false
+-- nil: the first update always pushes the default (off) to every HUD drawing
+local hudShown = nil
 
 local function setHudVisible(show)
     if show == hudShown then return end
