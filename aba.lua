@@ -598,7 +598,6 @@ kokuVkDown = nil
 kokuClickAt = 0
 kokuAltAt = 0
 kokuSeenUntil = 0
-kokuShows = 0
 kokuFallbackAt = 0
 kokuFallbackLeft = 0
 kokuHrpList = nil
@@ -772,15 +771,17 @@ end
 function kokuKeyPressed(idx, nowT)
     kokuLastKey = idx
     kokuLastKeyAt = nowT
+    -- a click that is already scheduled for the crescent on screen must
+    -- not be cancelled by the next key press, and the 0.30 s prompt space
+    -- (kokuLastPromptAt) is kept: spamming keys 1 and 2 still clicks
     kokuSeenUntil = 0
-    kokuClickAt = 0
-    kokuAltAt = 0
-    kokuLastPromptAt = 0
-    kokuShows = 0
-    -- fallback only if no crescent is ever seen: a few slow test clicks
-    kokuFallbackAt = nowT + 1.0
-    kokuFallbackLeft = 6
-    if idx == 2 then kokuFallbackLeft = 9 end
+    -- fallback only if no crescent is ever seen: a few slow test clicks.
+    -- A new key press does not restart them while some are still left
+    if kokuFallbackLeft <= 0 or nowT - kokuFallbackAt > 0.6 then
+        kokuFallbackAt = nowT + 0.5
+        kokuFallbackLeft = 6
+        if idx == 2 then kokuFallbackLeft = 9 end
+    end
 end
 
 function updateKokushibo()
@@ -822,12 +823,14 @@ function updateKokushibo()
             -- show gets a click pair (key 2 has two shows), and watching
             -- goes on so one wrong image never stops the next click.
             kokuPrompts = kokuPrompts + 1
-            kokuShows = kokuShows + 1
             kokuFallbackLeft = 0
             local d = math.floor(tonumber(opt("aba_koku_delay", DEFAULTS.aba_koku_delay)) or 120)
             if d < 0 then d = 0 end
-            kokuClickAt = nowT + d / 1000
-            kokuAltAt = kokuClickAt + 0.06
+            -- never push a click that is already pending further away
+            if kokuClickAt == 0 and kokuAltAt == 0 then
+                kokuClickAt = nowT + d / 1000
+                kokuAltAt = kokuClickAt + 0.06
+            end
             kokuSeenUntil = nowT + 0.25
             kokuLastPromptAt = nowT
         else
@@ -1543,7 +1546,7 @@ local function buildGuideLines()
         "  Script finds the crescent GUI (PlayerGui or character gui) and clicks",
         "  M2 once, " .. kd .. " ms after the crescent shows, plus one back-up right",
         "  click 60 ms later. Key 2 has two prompts: one click pair for each show.",
-        "  If no crescent is seen: a few slow test clicks after 1 s (more for key 2).",
+        "  If no crescent is seen: a few slow test clicks after 0.5 s (more for key 2).",
         "MIKU / RHYTHM QTE (move key or M1): Hatsune Miku.",
         "  Moves 1-4 open a rhythm prompt: a ring shrinks onto a hit circle.",
         "  Press the SAME move key again when the ring touches the hit circle border.",
@@ -1600,7 +1603,6 @@ local function resetTimingState()
     kokuClickAt = 0
     kokuAltAt = 0
     kokuSeenUntil = 0
-    kokuShows = 0
     kokuFallbackAt = 0
     kokuFallbackLeft = 0
     kokuHrpList = nil
