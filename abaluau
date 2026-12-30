@@ -1766,604 +1766,70 @@ end
 -- Slanted HUD window with live stats, scanline, glow tabs,
 -- chips, switches and sliders.
 ------------------------------------------------------
-local MENU_W, MENU_H = 560, 600
-local MENU_X, MENU_Y = 330, 110
-local SKEW = 26
-local HEADER_H = 70
-local FOOTER_H = 30
-local CHIP_Y = HEADER_H + 10
-local CHIP_H = 30
-local CHIP_W = 112
-local CHIP_GAP = 8
-local CHIP_X0 = 34
-local CONTENT_Y = HEADER_H + 52
-local ROW_X = 30
-local ROW_W = MENU_W - ROW_X - 24
+-- Tundra Script Hub controls
+local function setVal(id)
+  return function(v)
+    Settings[id] = v
+  end
+end
 
-local menuVisible = true
-local activePage = 1
-local drawObs, movables = {}, {}
-local tabs = {}
-local pages = {}
-local allItems = {}
-local pulseObs = {}
-local menuBgObs = {}
+TundraHub.addSection("Timing")
+TundraHub.addToggle("aba_blackflash", "Auto Black Flash (zoom)", DEFAULTS.aba_blackflash, setVal("aba_blackflash"))
+TundraHub.addToggle("aba_nanami", "Auto Nanami (7:3 bar)", DEFAULTS.aba_nanami, setVal("aba_nanami"))
+TundraHub.addToggle("aba_kokushibo", "Auto Kokushibo (M2)", DEFAULTS.aba_kokushibo, setVal("aba_kokushibo"))
+TundraHub.addSlider("aba_zoom_drop", "Zoom Arm Drop (%)", 3, 40, DEFAULTS.aba_zoom_drop, setVal("aba_zoom_drop"), true)
+TundraHub.addSlider("aba_zoom_recover", "Zoom Click Recover (%)", 50, 100, DEFAULTS.aba_zoom_recover, setVal("aba_zoom_recover"), true)
+TundraHub.addSlider("aba_click_delay", "Click Delay (ms)", 0, 150, DEFAULTS.aba_click_delay, setVal("aba_click_delay"), true)
+TundraHub.addSlider("aba_koku_delay", "Kokushibo Click Delay (ms)", 0, 400, DEFAULTS.aba_koku_delay, setVal("aba_koku_delay"), true)
 
-local function draw(kind, props, relX, relY, page)
-    local ok, obj = pcall(function() return Drawing.new(kind) end)
-    if not ok or not obj then return nil end
-    for k, v in pairs(props or {}) do pcall(function() obj[k] = v end) end
-    pcall(function() obj.Visible = menuVisible end)
-    drawObs[#drawObs + 1] = { obj = obj, page = page }
-    if relX and relY then
-        movables[#movables + 1] = { obj = obj, relX = relX, relY = relY }
-        pcall(function() obj.Position = Vector2.new(MENU_X + relX, MENU_Y + relY) end)
+TundraHub.addSection("Tools")
+TundraHub.addToggle("aba_hud", "Timing HUD (on screen)", DEFAULTS.aba_hud, setVal("aba_hud"))
+TundraHub.addButton("aba_reset_stats", "Reset Stats", function() resetStats() end)
+TundraHub.addButton("aba_reset_timings", "Reset Timings", function() resetTimingState() end)
+TundraHub.addButton("aba_print_guide", "Print Timing Guide", function() printGuide() end)
+TundraHub.addButton("aba_copy_guide", "Copy Timing Guide", function() copyGuide() end)
+
+TundraHub.addSection("Miku")
+TundraHub.addToggle("aba_miku", "Auto Miku Timing (rhythm)", DEFAULTS.aba_miku, setVal("aba_miku"))
+TundraHub.addToggle("aba_miku_aim", "Miku Aim + Click (M1 mode)", DEFAULTS.aba_miku_aim, setVal("aba_miku_aim"))
+TundraHub.addSlider("aba_miku_offset", "Miku Timing Offset (ms)", -200, 200, DEFAULTS.aba_miku_offset, setVal("aba_miku_offset"), true)
+TundraHub.addSlider("aba_miku_close", "Miku Close Size (%)", 60, 140, DEFAULTS.aba_miku_close, setVal("aba_miku_close"), true)
+TundraHub.addButton("aba_reset_miku", "Reset Miku State", function() mikuResetState() end)
+
+-- Restore saved values when ABA starts again.
+for _, id in ipairs({
+  "aba_blackflash", "aba_nanami", "aba_kokushibo",
+  "aba_zoom_drop", "aba_zoom_recover", "aba_click_delay", "aba_koku_delay",
+  "aba_hud", "aba_miku", "aba_miku_aim", "aba_miku_offset", "aba_miku_close",
+}) do
+  Settings[id] = TundraHub.get(id)
+end
+
+local function stopAba()
+  if unloaded then return end
+  unloaded = true
+  pcall(mikuResetState, true)
+  releaseHold("m1")
+  releaseHold("m2")
+  Settings.aba_blackflash = false
+  Settings.aba_nanami = false
+  Settings.aba_kokushibo = false
+  Settings.aba_miku = false
+  if mainConn then
+    pcall(function() mainConn:Disconnect() end)
+    mainConn = nil
+  end
+  for i = 1, #HUD_OBS do
+    local o = HUD_OBS[i]
+    if o then
+      pcall(function() o.Visible = false end)
+      pcall(function() o:Remove() end)
     end
-    return obj
+  end
+  print("[ABA] script unloaded")
 end
 
-local function drawLine(props, fx, fy, tx, ty, page)
-    local ok, obj = pcall(function() return Drawing.new("Line") end)
-    if not ok or not obj then return nil end
-    for k, v in pairs(props or {}) do pcall(function() obj[k] = v end) end
-    pcall(function() obj.Visible = menuVisible end)
-    drawObs[#drawObs + 1] = { obj = obj, page = page }
-    movables[#movables + 1] = { obj = obj, relFromX = fx, relFromY = fy, relToX = tx, relToY = ty }
-    pcall(function()
-        obj.From = Vector2.new(MENU_X + fx, MENU_Y + fy)
-        obj.To = Vector2.new(MENU_X + tx, MENU_Y + ty)
-    end)
-    return obj
-end
-
-local function drawTri(color, p1, p2, p3, page, z, trans)
-    local ok, obj = pcall(function() return Drawing.new("Triangle") end)
-    if not ok or not obj then return nil end
-    pcall(function()
-        obj.Color = color
-        obj.Transparency = trans or 0
-        obj.ZIndex = z or 1
-        obj.Visible = menuVisible
-        obj.PointA = Vector2.new(MENU_X + p1[1], MENU_Y + p1[2])
-        obj.PointB = Vector2.new(MENU_X + p2[1], MENU_Y + p2[2])
-        obj.PointC = Vector2.new(MENU_X + p3[1], MENU_Y + p3[2])
-    end)
-    drawObs[#drawObs + 1] = { obj = obj, page = page }
-    movables[#movables + 1] = { obj = obj, pts = { p1, p2, p3 } }
-    return obj
-end
-
-local function quad(color, p1, p2, p3, p4, z, trans)
-    local a = drawTri(color, p1, p2, p3, nil, z, trans)
-    local b = drawTri(color, p1, p3, p4, nil, z, trans)
-    return a, b
-end
-
-local function edgeL(y) return SKEW * (1 - y / MENU_H) end
-local function edgeR(y) return MENU_W - SKEW * (y / MENU_H) end
-
--- collect background shapes for the Menu Opacity slider
-local function addBg(...)
-    for i = 1, select("#", ...) do
-        local o = select(i, ...)
-        if o then
-            local base = readProp(o, "Transparency")
-            if type(base) ~= "number" then base = 0 end
-            menuBgObs[#menuBgObs + 1] = { obj = o, base = base }
-        end
-    end
-end
-
-local function unloadScript()
-    if unloaded then return end
-    unloaded = true
-    -- let go of a move key that is still held by a Miku tap, and of any
-    -- mouse button that is still held by a click
-    pcall(mikuResetState, true)
-    releaseHold("m1")
-    releaseHold("m2")
-    Settings.aba_blackflash = false
-    Settings.aba_nanami = false
-    Settings.aba_kokushibo = false
-    Settings.aba_miku = false
-    if mainConn then
-        pcall(function() mainConn:Disconnect() end)
-        mainConn = nil
-    end
-    for i = #drawObs, 1, -1 do
-        local e = drawObs[i]
-        if e and e.obj then
-            pcall(function() e.obj:Remove() end)
-        end
-    end
-    drawObs = {}
-    movables = {}
-    menuBgObs = {}
-    tabs = {}
-    pulseObs = {}
-    for i = 1, #HUD_OBS do
-        local o = HUD_OBS[i]
-        if o then
-            pcall(function() o.Visible = false end)
-            pcall(function() o:Remove() end)
-        end
-    end
-    menuVisible = false
-    hudShown = false
-    print("[ABA] script unloaded")
-    if type(notify) == "function" then
-        pcall(notify, "ABA CYBER DECK unloaded", "Anime Battle Arena", 3)
-    end
-end
-
-pages = {
-    {
-        name = "TIMING", accent = ACC[1], accentDim = ACC_DIM[1],
-        items = {
-            { kind = "toggle", id = "aba_blackflash", label = "Auto Black Flash (zoom)", default = DEFAULTS.aba_blackflash, key = "F7", keyvk = 0x76 },
-            { kind = "toggle", id = "aba_nanami", label = "Auto Nanami (7:3 bar)", default = DEFAULTS.aba_nanami, key = "F8", keyvk = 0x77 },
-            { kind = "toggle", id = "aba_kokushibo", label = "Auto Kokushibo (M2)", default = DEFAULTS.aba_kokushibo, key = "F6", keyvk = 0x75 },
-            { kind = "slider", id = "aba_zoom_drop", label = "Zoom Arm Drop (%)", min = 3, max = 40, default = DEFAULTS.aba_zoom_drop, fmt = "%d", int = true },
-            { kind = "slider", id = "aba_zoom_recover", label = "Zoom Click Recover (%)", min = 50, max = 100, default = DEFAULTS.aba_zoom_recover, fmt = "%d", int = true },
-            { kind = "slider", id = "aba_click_delay", label = "Click Delay (ms)", min = 0, max = 150, default = DEFAULTS.aba_click_delay, fmt = "%d", int = true },
-            { kind = "slider", id = "aba_koku_delay", label = "Kokushibo Click Delay (ms)", min = 0, max = 400, default = DEFAULTS.aba_koku_delay, fmt = "%d", int = true },
-        },
-    },
-    {
-        name = "TOOLS", accent = ACC[2], accentDim = ACC_DIM[2],
-        items = {
-            { kind = "toggle", id = "aba_hud", label = "Timing HUD (on screen)", default = DEFAULTS.aba_hud },
-            { kind = "slider", id = "aba_menu_opacity", label = "Menu Opacity", min = 30, max = 100, default = DEFAULTS.aba_menu_opacity, fmt = "%d%%", int = true },
-            { kind = "button", label = "Reset Stats", fn = function() resetStats() end },
-            { kind = "button", label = "Reset Timings", fn = function() resetTimingState() end },
-            { kind = "button", label = "Print Timing Guide", fn = function() printGuide() end },
-            { kind = "button", label = "Copy Timing Guide", fn = function() copyGuide() end },
-            { kind = "button", label = "Unload Script", fn = function() unloadScript() end },
-        },
-    },
-    {
-        name = "MIKU", accent = ACC[3], accentDim = ACC_DIM[3],
-        items = {
-            { kind = "toggle", id = "aba_miku", label = "Auto Miku Timing (rhythm)", default = DEFAULTS.aba_miku, key = "F5", keyvk = 0x74 },
-            { kind = "toggle", id = "aba_miku_aim", label = "Miku Aim + Click (M1 mode)", default = DEFAULTS.aba_miku_aim },
-            { kind = "slider", id = "aba_miku_offset", label = "Miku Timing Offset (ms)", min = -200, max = 200, default = DEFAULTS.aba_miku_offset, fmt = "%d", int = true },
-            { kind = "slider", id = "aba_miku_close", label = "Miku Close Size (%)", min = 60, max = 140, default = DEFAULTS.aba_miku_close, fmt = "%d", int = true },
-            { kind = "button", label = "Reset Miku State", fn = function() mikuResetState() end },
-        },
-    },
-}
-
-local function rowH(it)
-    if it.kind == "slider" then return 46 end
-    return 36
-end
-local function rowStep(it)
-    if it.kind == "slider" then return 51 end
-    return 41
-end
-
-for pi, pg in ipairs(pages) do
-    local y = CONTENT_Y
-    for _, it in ipairs(pg.items) do
-        it.relX = ROW_X
-        it.relY = y
-        it.relW = ROW_W
-        it.relH = rowH(it)
-        it.pageIdx = pi
-        it.accent = pg.accent
-        it.accentDim = pg.accentDim
-        y = y + rowStep(it)
-    end
-end
-
--- ===== slanted window shell =====
-addBg(quad(ACC[2], { SKEW - 6, -6 }, { MENU_W + 6, -6 }, { MENU_W - SKEW + 6, MENU_H + 6 }, { -6, MENU_H + 6 }, 0, 0.9))
-addBg(quad(Col.bg, { SKEW, 0 }, { MENU_W, 0 }, { MENU_W - SKEW, MENU_H }, { 0, MENU_H }, 1, 0))
-local hy = HEADER_H
-addBg(quad(Col.header, { SKEW, 0 }, { MENU_W, 0 }, { edgeR(hy), hy }, { edgeL(hy), hy }, 2, 0))
-drawLine({ Color = Col.track, Thickness = 1, ZIndex = 3 }, edgeL(MENU_H - FOOTER_H), MENU_H - FOOTER_H, edgeR(MENU_H - FOOTER_H), MENU_H - FOOTER_H)
-
--- neon edge lines
-drawLine({ Color = ACC[1], Thickness = 2, Transparency = 0.35, ZIndex = 4 }, SKEW, 0, MENU_W, 0)
-drawLine({ Color = ACC[3], Thickness = 2, Transparency = 0.35, ZIndex = 4 }, MENU_W - SKEW, MENU_H, 0, MENU_H)
-drawLine({ Color = ACC[2], Thickness = 1, Transparency = 0.5, ZIndex = 4 }, SKEW, 0, 0, MENU_H)
-drawLine({ Color = ACC[2], Thickness = 1, Transparency = 0.5, ZIndex = 4 }, MENU_W, 0, MENU_W - SKEW, MENU_H)
-local headerGlow = drawLine({ Color = ACC[1], Thickness = 2, Transparency = 0.25, ZIndex = 4 }, edgeL(hy), hy, edgeR(hy), hy)
-
--- corner brackets
-local function bracket(x, y, dx, dy)
-    drawLine({ Color = ACC[1], Thickness = 2, Transparency = 0.22, ZIndex = 4 }, x, y, x + dx, y)
-    drawLine({ Color = ACC[1], Thickness = 2, Transparency = 0.22, ZIndex = 4 }, x, y, x, y + dy)
-end
-bracket(-10, -10, 22, 22)
-bracket(MENU_W + 10, -10, -22, 22)
-bracket(-10, MENU_H + 10, 22, -22)
-bracket(MENU_W + 10, MENU_H + 10, -22, -22)
-
--- diagonal stripes + rings in the header
-for i = 0, 2 do
-    drawLine({ Color = ACC[i + 1], Thickness = 3, Transparency = 0.45, ZIndex = 2 }, MENU_W - 250 + i * 34, 2, MENU_W - 180 + i * 34, HEADER_H - 2)
-end
-draw("Circle", { Color = ACC[1], Thickness = 2, Transparency = 0.35, Radius = 26, NumSides = 40, ZIndex = 3 }, MENU_W - 74, HEADER_H / 2 - 26)
-draw("Circle", { Color = ACC[3], Thickness = 1, Transparency = 0.5, Radius = 15, NumSides = 30, ZIndex = 3 }, MENU_W - 63, HEADER_H / 2 - 15)
-
--- header text
-draw("Text", { Text = "ABA", Color = Col.white, Font = FONT_HEAD, FontSize = 32, Outline = false, ZIndex = 5 }, 42, 6)
-draw("Text", { Text = "ANIME BATTLE ARENA  //  CYBER DECK", Color = ACC[1], Font = FONT_TXT, FontSize = 11, Outline = false, ZIndex = 5 }, 44, 48)
-
--- live stats in the header
-local statText1 = draw("Text", { Text = "FOV --   PING --", Color = Col.dim, Font = FONT_TXT, FontSize = 11, Outline = false, ZIndex = 5 }, MENU_W - 330, 10)
-local statText2 = draw("Text", { Text = "TIMING 0/4 ON", Color = Col.dim, Font = FONT_TXT, FontSize = 11, Outline = false, ZIndex = 5 }, MENU_W - 330, 27)
-
--- footer
-local dot = draw("Square", { Color = Col.online, Filled = true, Size = Vector2.new(8, 8), ZIndex = 4 }, 34, MENU_H - 23)
-pulseObs[#pulseObs + 1] = dot
-draw("Text", { Text = "SYSTEM ONLINE", Color = Col.dim, Font = FONT_TXT, FontSize = 11, Outline = false, ZIndex = 5 }, 48, MENU_H - 24)
-draw("Text", { Text = "RightShift hide/show  //  drag header", Color = Col.dim, Font = FONT_TXT, FontSize = 11, Outline = false, ZIndex = 5 }, MENU_W - 252, MENU_H - 24)
-
--- ===== chip tabs =====
-for i, pg in ipairs(pages) do
-    local tx = CHIP_X0 + (i - 1) * (CHIP_W + CHIP_GAP)
-    local t = {}
-    t.glow = draw("Square", { Color = pg.accent, Filled = true, Size = Vector2.new(CHIP_W, 2), Transparency = 0.2, ZIndex = 4 }, tx, CHIP_Y + CHIP_H)
-    t.bg = draw("Square", { Color = Col.panel, Filled = true, Size = Vector2.new(CHIP_W, CHIP_H), ZIndex = 3 }, tx, CHIP_Y)
-    addBg(t.bg)
-    t.label = draw("Text", { Text = pg.name, Color = Col.dim, Font = FONT_HEAD, FontSize = 14, Outline = false, ZIndex = 5 }, tx + 14, CHIP_Y + 8)
-    t.relX = tx
-    t.relY = CHIP_Y
-    t.relW = CHIP_W
-    t.relH = CHIP_H
-    t.page = pg
-    t.index = i
-    tabs[#tabs + 1] = t
-end
-draw("Text", { Text = "v4", Color = Col.dim, Font = FONT_TXT, FontSize = 11, Outline = false, ZIndex = 5 }, MENU_W - 64, MENU_H - 24)
-
--- scanline that slowly slides down the body
-local scanBar = draw("Square", { Color = ACC[1], Transparency = 0.94, Filled = true, Size = Vector2.new(MENU_W - 2 * SKEW - 16, 20), ZIndex = 4 }, SKEW + 8, CONTENT_Y)
-
--- ===== page items =====
-local knobMovables = {}
-
-for pi, pg in ipairs(pages) do
-    for _, it in ipairs(pg.items) do
-        local rx, ry, rw = it.relX, it.relY, it.relW
-        local acc = it.accent
-        it.edge = draw("Square", { Color = it.accentDim, Filled = true, Size = Vector2.new(3, it.relH), ZIndex = 3 }, rx, ry, pi)
-        it.bg = draw("Square", { Color = Col.panel, Filled = true, Size = Vector2.new(rw, it.relH), ZIndex = 2 }, rx, ry, pi)
-        addBg(it.bg)
-        if it.kind == "toggle" then
-            if it.label and it.label ~= "" then
-                draw("Text", { Text = it.label, Color = Col.text, Font = FONT_TXT, FontSize = 14, Outline = false, ZIndex = 5 }, rx + 16, ry + 10, pi)
-            end
-            local swX = rx + rw - 56
-            if it.key then
-                local chipX = swX - 46
-                it.keyBox = draw("Square", { Color = acc, Filled = false, Thickness = 1, Size = Vector2.new(34, 18), ZIndex = 4 }, chipX, ry + 9, pi)
-                it.keyText = draw("Text", { Text = it.key, Color = acc, Font = FONT_HEAD, FontSize = 11, Outline = false, Center = true, ZIndex = 5 }, chipX + 17, ry + 11, pi)
-            end
-            it.swGlow = draw("Square", { Color = acc, Filled = true, Size = Vector2.new(18, 18), Transparency = 1, ZIndex = 3 }, swX - 1, ry + 9, pi)
-            it.swTrack = draw("Square", { Color = Col.track, Filled = true, Size = Vector2.new(40, 16), ZIndex = 3 }, swX, ry + 10, pi)
-            it.swThumb = draw("Square", { Color = Col.dim, Filled = true, Size = Vector2.new(12, 12), ZIndex = 4 }, swX + 2, ry + 12, pi)
-            it.swX = swX
-        elseif it.kind == "slider" then
-            draw("Text", { Text = it.label, Color = Col.text, Font = FONT_TXT, FontSize = 13, Outline = false, ZIndex = 5 }, rx + 16, ry + 6, pi)
-            it.value = draw("Text", { Text = "", Color = acc, Font = FONT_TXT, FontSize = 13, Outline = false, ZIndex = 5 }, rx + rw - 74, ry + 6, pi)
-            draw("Square", { Color = Col.track, Filled = true, Size = Vector2.new(rw - 32, 4), ZIndex = 2 }, rx + 16, ry + 33, pi)
-            it.fill = draw("Square", { Color = acc, Filled = true, Size = Vector2.new(0, 4), ZIndex = 3 }, rx + 16, ry + 33, pi)
-            it.glow = draw("Square", { Color = acc, Filled = true, Transparency = 0.6, Size = Vector2.new(10, 14), ZIndex = 3 }, rx + 16, ry + 28, pi)
-            it.thumb = draw("Square", { Color = Col.white, Filled = true, Size = Vector2.new(4, 14), ZIndex = 4 }, rx + 16, ry + 28, pi)
-            knobMovables[it] = true
-        elseif it.kind == "button" then
-            it.labelObj = draw("Text", { Text = "+  " .. it.label, Color = acc, Font = FONT_TXT, FontSize = 13, Outline = false, ZIndex = 5 }, rx + 16, ry + 10, pi)
-        end
-        allItems[#allItems + 1] = it
-    end
-end
-
-local function refreshToggle(it)
-    local on = opt(it.id, it.default) and true or false
-    pcall(function()
-        if it.swTrack then it.swTrack.Color = on and it.accentDim or Col.track end
-        if it.edge then it.edge.Color = on and it.accent or it.accentDim end
-        if it.swThumb then
-            it.swThumb.Color = on and it.accent or Col.dim
-            it.swThumb.Position = Vector2.new(MENU_X + (on and (it.swX + 26) or (it.swX + 2)), MENU_Y + it.relY + 12)
-        end
-        if it.swGlow then
-            it.swGlow.Position = Vector2.new(MENU_X + (on and (it.swX + 23) or (it.swX - 1)), MENU_Y + it.relY + 9)
-            it.swGlow.Transparency = on and 0.55 or 1
-        end
-    end)
-end
-
-local function toggleItem(it)
-    local newVal = not (opt(it.id, it.default) and true or false)
-    Settings[it.id] = newVal
-    echo(it.id, newVal)
-    refreshToggle(it)
-end
-
-local function refreshSlider(it)
-    local v = tonumber(opt(it.id, it.default)) or it.default
-    local tw = it.relW - 32
-    local frac = (v - it.min) / (it.max - it.min)
-    if frac < 0 then frac = 0 elseif frac > 1 then frac = 1 end
-    local fx = it.relX + 16 + tw * frac
-    pcall(function()
-        it.fill.Size = Vector2.new(math.max(0.1, tw * frac), 4)
-        it.value.Text = string.format(it.fmt, v)
-        it.glow.Position = Vector2.new(MENU_X + fx - 5, MENU_Y + it.relY + 28)
-        it.thumb.Position = Vector2.new(MENU_X + fx - 2, MENU_Y + it.relY + 28)
-    end)
-end
-
-for _, it in ipairs(allItems) do
-    if it.kind == "toggle" then refreshToggle(it) elseif it.kind == "slider" then refreshSlider(it) end
-end
-
--- quick-toggle hotkeys (F6 / F7 / F8)
-local HOTKEY_LIST = {}
-for _, it in ipairs(allItems) do
-    if it.kind == "toggle" and it.keyvk then
-        HOTKEY_LIST[#HOTKEY_LIST + 1] = it
-    end
-end
-
--- Menu Opacity slider: changes the transparency of menu backgrounds
-local lastMenuOpacity = -1
-local function applyMenuOpacity()
-    local pct = tonumber(opt("aba_menu_opacity", DEFAULTS.aba_menu_opacity)) or 92
-    pct = math.floor(pct + 0.5)
-    if pct < 10 then pct = 10 elseif pct > 100 then pct = 100 end
-    if pct == lastMenuOpacity then return end
-    lastMenuOpacity = pct
-    local k = pct / 100
-    for i = 1, #menuBgObs do
-        local e = menuBgObs[i]
-        if e and e.obj then
-            local tr = 1 - k * (1 - e.base)
-            pcall(function() e.obj.Transparency = tr end)
-        end
-    end
-end
-applyMenuOpacity()
-
-local function applyVisibility()
-    for _, e in ipairs(drawObs) do
-        local vis = menuVisible and (e.page == nil or e.page == activePage)
-        pcall(function() e.obj.Visible = vis end)
-    end
-    -- tab glows are page-less (always visible), only the active one shows
-    for _, t in ipairs(tabs) do
-        pcall(function() t.glow.Visible = menuVisible and t.index == activePage end)
-    end
-end
-
-local function refreshTabs()
-    for _, t in ipairs(tabs) do
-        local active = (t.index == activePage)
-        pcall(function()
-            t.bg.Color = active and t.page.accent or Col.panel
-            t.label.Color = active and Col.dark or Col.dim
-        end)
-    end
-end
-
-applyVisibility()
-refreshTabs()
-print("[ABA] cyber deck menu v4 built")
-
-local function pointIn(px, py, rx, ry, rw, rh)
-    return px >= MENU_X + rx and px <= MENU_X + rx + rw and py >= MENU_Y + ry and py <= MENU_Y + ry + rh
-end
-
-local function tabAt(px, py)
-    for _, t in ipairs(tabs) do
-        if pointIn(px, py, t.relX, t.relY, t.relW, t.relH) then return t end
-    end
-    return nil
-end
-
-local function itemAt(px, py)
-    local pg = pages[activePage]
-    for _, it in ipairs(pg.items) do
-        if pointIn(px, py, it.relX, it.relY, it.relW, it.relH) then return it end
-    end
-    return nil
-end
-
-local function setSliderFromMouse(it, mx)
-    local tw = it.relW - 32
-    local frac = (mx - (MENU_X + it.relX + 16)) / tw
-    if frac < 0 then frac = 0 elseif frac > 1 then frac = 1 end
-    local v = it.min + frac * (it.max - it.min)
-    if it.int then v = math.floor(v + 0.5) end
-    Settings[it.id] = v
-    refreshSlider(it)
-end
-
--- menu loop: input + animations
-task.spawn(function()
-    local prevDown = false
-    local prevShow = false
-    local dragging = false
-    local dragOffX, dragOffY = 0, 0
-    local sliderDrag = nil
-    local hoveredItem = nil
-    local hoveredTab = nil
-    local frame = 0
-    local lastStat = 0
-
-    while not unloaded do
-        wait(0.016)
-        frame = frame + 1
-        local okLoop = pcall(function()
-            local nowT = tick()
-
-            -- pulse status dot + header glow (only while the menu is shown)
-            if menuVisible and frame % 3 == 1 then
-                local a = 0.45 + 0.45 * math.sin(nowT * 4)
-                for _, o in ipairs(pulseObs) do pcall(function() o.Transparency = a end) end
-                if headerGlow then headerGlow.Transparency = 0.2 + 0.2 * math.sin(nowT * 3) end
-            end
-
-            -- scanline
-            if menuVisible and scanBar then
-                local phase = (nowT % 5) / 5
-                scanBar.Position = Vector2.new(MENU_X + SKEW + 8, MENU_Y + CONTENT_Y + phase * (MENU_H - FOOTER_H - 26 - CONTENT_Y))
-            end
-
-            -- live stats refresh ~3x per second
-            if nowT - lastStat > 0.3 then
-                lastStat = nowT
-                refreshHudStats()
-                if statText1 then statText1.Text = string.format("FOV %d   PING %d MS", math.floor(hudFov + 0.5), hudPing) end
-                if statText2 then statText2.Text = string.format("TIMING %d/4 ON", hudAuto) end
-            end
-
-            -- RightShift (VK 0xA1) hide / show
-            if type(iskeypressed) == "function" then
-                local okK, kd = pcall(iskeypressed, 0xA1)
-                kd = okK and kd and true or false
-                if kd and not prevShow then
-                    menuVisible = not menuVisible
-                    applyVisibility()
-                end
-                prevShow = kd
-            end
-
-            local mx, my = -1, -1
-            local okM, m = pcall(function() return LocalPlayer:GetMouse() end)
-            if okM and m then
-                local okX, mxx = pcall(function() return m.X end)
-                local okY, myy = pcall(function() return m.Y end)
-                if okX and okY then mx, my = mxx, myy end
-            end
-
-            local active = true
-            if type(isrbxactive) == "function" then
-                local okA, a = pcall(isrbxactive)
-                if okA then active = a and true or false end
-            end
-            local down = false
-            if active and type(ismouse1pressed) == "function" then
-                local okD, d = pcall(ismouse1pressed)
-                down = okD and d and true or false
-            end
-            local justDown = down and not prevDown
-
-            -- quick-toggle hotkeys (F6 / F7 / F8)
-            if active and type(iskeypressed) == "function" then
-                for i = 1, #HOTKEY_LIST do
-                    local it = HOTKEY_LIST[i]
-                    local okH, hd = pcall(iskeypressed, it.keyvk)
-                    hd = okH and hd and true or false
-                    if hd and not it.keyDown and not unloaded then
-                        toggleItem(it)
-                    end
-                    it.keyDown = hd
-                end
-            end
-            if frame % 6 == 1 then applyMenuOpacity() end
-
-            if menuVisible then
-                -- tab hover
-                local hovTab = tabAt(mx, my)
-                if hovTab ~= hoveredTab then
-                    if hoveredTab and hoveredTab.index ~= activePage then
-                        pcall(function() hoveredTab.bg.Color = Col.panel end)
-                        pcall(function() hoveredTab.label.Color = Col.dim end)
-                    end
-                    hoveredTab = hovTab
-                    if hoveredTab and hoveredTab.index ~= activePage then
-                        pcall(function() hoveredTab.bg.Color = Col.panelHover end)
-                        pcall(function() hoveredTab.label.Color = Col.text end)
-                    end
-                end
-
-                -- item hover
-                local hovIt = itemAt(mx, my)
-                if hovIt ~= hoveredItem then
-                    if hoveredItem and hoveredItem.bg then pcall(function() hoveredItem.bg.Color = Col.panel end) end
-                    hoveredItem = hovIt
-                    if hoveredItem and hoveredItem.bg then pcall(function() hoveredItem.bg.Color = Col.panelHover end) end
-                end
-
-                if justDown then
-                    if pointIn(mx, my, edgeL(HEADER_H * 0.5), 0, MENU_W, HEADER_H) then
-                        dragging = true
-                        dragOffX = mx - MENU_X
-                        dragOffY = my - MENU_Y
-                    elseif hovTab then
-                        if activePage ~= hovTab.index then
-                            activePage = hovTab.index
-                            sliderDrag = nil
-                            hoveredItem = nil
-                            applyVisibility()
-                        end
-                        refreshTabs()
-                    elseif hovIt then
-                        if hovIt.kind == "toggle" then
-                            toggleItem(hovIt)
-                        elseif hovIt.kind == "slider" then
-                            sliderDrag = hovIt
-                            setSliderFromMouse(hovIt, mx)
-                        elseif hovIt.kind == "button" then
-                            pcall(hovIt.fn)
-                        end
-                    end
-                end
-
-                if dragging then
-                    if down then
-                        local nx, ny = mx - dragOffX, my - dragOffY
-                        if nx < -MENU_W + 80 then nx = -MENU_W + 80 end
-                        if ny < -10 then ny = -10 end
-                        MENU_X, MENU_Y = nx, ny
-                        for _, e in ipairs(movables) do
-                            pcall(function()
-                                if e.relX then
-                                    e.obj.Position = Vector2.new(MENU_X + e.relX, MENU_Y + e.relY)
-                                elseif e.pts then
-                                    e.obj.PointA = Vector2.new(MENU_X + e.pts[1][1], MENU_Y + e.pts[1][2])
-                                    e.obj.PointB = Vector2.new(MENU_X + e.pts[2][1], MENU_Y + e.pts[2][2])
-                                    e.obj.PointC = Vector2.new(MENU_X + e.pts[3][1], MENU_Y + e.pts[3][2])
-                                else
-                                    e.obj.From = Vector2.new(MENU_X + e.relFromX, MENU_Y + e.relFromY)
-                                    e.obj.To = Vector2.new(MENU_X + e.relToX, MENU_Y + e.relToY)
-                                end
-                            end)
-                        end
-                        for it in pairs(knobMovables) do refreshSlider(it) end
-                        for _, it in ipairs(allItems) do
-                            if it.kind == "toggle" then refreshToggle(it) end
-                        end
-                    else
-                        dragging = false
-                    end
-                end
-
-                if sliderDrag then
-                    if down then
-                        setSliderFromMouse(sliderDrag, mx)
-                    else
-                        echo(sliderDrag.id, opt(sliderDrag.id, sliderDrag.default))
-                        sliderDrag = nil
-                    end
-                end
-            end
-
-            prevDown = down
-        end)
-        if not okLoop then
-            -- never let one bad frame kill the menu loop
-            prevDown = false
-            dragging = false
-            sliderDrag = nil
-        end
-    end
-end)
+TundraHub.onUnload(stopAba)
 
 -- ================= MAIN LOOP =================
 local lastFrameErrAt = 0
